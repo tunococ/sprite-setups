@@ -34,6 +34,39 @@ exec bash -l
 EOF
 sudo chmod +x /usr/local/bin/ttyd-shell
 
+echo "==> Setting up vite-dev..."
+sudo tee /usr/local/bin/vite-dev > /dev/null <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+PORT="5173"
+
+while (( PORT <= 65535 )); do
+  if ! ss -H -ltn "sport = :${PORT}" | grep -q .; then
+    echo "$PORT"
+    break
+  fi
+  ((PORT++))
+done
+
+SPRITE_URL="$(sprite-env info | jq -r '.sprite_url')"
+
+(
+  until (echo >"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; do
+    sleep 0.1
+  done
+  sleep 0.3
+  printf '\n  ➜  Sprite URL: %s/dev:%s/\n' "$SPRITE_URL" "$PORT" >&2
+) &
+
+exec ./node_modules/.bin/vite \
+  --host 127.0.0.1 \
+  --port "$PORT" \
+  --strictPort \
+  --base "/dev:$PORT/" \
+  "$@"
+EOF
+
 if ! command -v code >/dev/null 2>&1; then
   echo "==> Installing VS Code CLI..."
   ARCH="$(uname -m)"
@@ -54,11 +87,8 @@ if ! command -v code >/dev/null 2>&1; then
 fi
 
 CODE_BIN="$(command -v code)"
-echo "    HOME_DIR    : $HOME_DIR"
-echo "    CODE_BIN    : $CODE_BIN"
-echo "    VSCODE_PORT : $VSCODE_PORT"
 
-echo "==> Configuring /etc/nginx/nginx.conf..."
+echo "==> Configuring nginx..."
 sudo sed -i 's/^user /# user /' /etc/nginx/nginx.conf
 
 sudo tee /etc/nginx/sites-available/default >/dev/null <<EOF
@@ -146,6 +176,34 @@ server {
         proxy_set_header X-Forwarded-Proto https;
     }
 
+    # /dev:<port>/ -> point to localhost:<port>/dev:<port>/
+    # Note that <port> appears twice in the local URL because the development
+    # server of frameworks like Vite need the path to be the same in the
+    # global URL and in the local URL.
+    #
+    # One other difference between /dev and /localhost is that /dev will put
+    # Host as 127.0.0.1 in the header.
+    location ~ ^/dev(?::(?<target_port>[0-9]+))?(?<subpath>/.*)?$ {
+        set \$port \$target_port;
+        if (\$port = "") {
+            set \$port "80";
+        }
+
+        set \$dest_path \$subpath;
+        if (\$dest_path = "") {
+            set \$dest_path "/";
+        }
+
+        proxy_pass http://127.0.0.1:\$port/dev:\$port\$dest_path\$is_args\$args;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
     location / {
         return 404 "Use /code, /code:<path>, or /localhost:<port>\n";
     }
@@ -153,6 +211,7 @@ server {
 EOF
 
 sudo nginx -t
+sudo nginx -s reload
 
 echo "==> Registering persistent sprite-env services..."
 sprite-env services delete port-router >/dev/null 2>&1 || true
@@ -171,21 +230,20 @@ sprite-env services create web-terminal \
   --cmd "$(command -v ttyd)" \
   --args "--interface,127.0.0.1,--port,${TTYD_PORT},--base-path,/terminal,--writable,--url-arg,/usr/local/bin/ttyd-shell"
 
-echo "==> Verifying services and routes..."
-sleep 2
-sprite-env services list
-
-SPRITE_URL="$(sprite-env info | grep -oE 'https://[^"]+' | head -n 1 || true)"
+SPRITE_URL="$(sprite-env info | jq -r '.sprite_url')"
 
 LOCALHOST_URL="${SPRITE_URL}/localhost"
+DEV_URL="${SPRITE_URL}/dev"
 TTYD_URL="${SPRITE_URL}/terminal"
 VSCODE_URL="${SPRITE_URL}/code"
 
 sudo tee "${HOME_DIR}/service-paths.txt" >/dev/null <<EOF
 localhost: ${LOCALHOST_URL}
+dev: ${DEV_URL}
 ttyd: ${TTYD_URL}
 vscode: ${VSCODE_URL}
 localhost with port: ${LOCALHOST_URL}:12345
+dev server with port: ${DEV_URL}:12345
 ttyd with directory: ${TTYD_URL}:mydir
 vscode with directory: ${VSCODE_URL}:mydir
 EOF
