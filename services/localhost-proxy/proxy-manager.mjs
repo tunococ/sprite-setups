@@ -19,7 +19,7 @@ const WATCH_INTERVAL_MS = Number(process.env.WATCH_INTERVAL_MS || 2500);
 const MISS_THRESHOLD = Number(process.env.MISS_THRESHOLD || 3);
 const MIN_PORT = Number(process.env.MIN_PORT || 1);
 const MAX_PORT = Number(process.env.MAX_PORT || 32767);
-const SERVICE_NAME = 'localhost-proxy';
+const SERVICE_NAME = process.env.SERVICE_NAME || 'localhost-proxy';
 const SERVICE_PREFIX = 'localhost-';
 const PROXY_ROUTE_PREFIX = `/${SERVICE_NAME}/`;
 
@@ -34,6 +34,25 @@ const EXCLUDED_PORTS = new Set(
 // --- Helpers ---
 let cachedIdentity = null;
 
+// Parse a Sprites public host of the form:
+//   <service>--<sprite>--<cluster>--<org>.sprites.app
+function parseSpritesAppHost(rawUrlOrHost) {
+  const host = String(rawUrlOrHost)
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .split(':')[0]
+    .toLowerCase();
+  const match = host.match(/^[^.]+--([^.]+)--([^.]+)--([^.]+)\.sprites\.app$/);
+  if (match) {
+    return { sprite: match[1], cluster: match[2], org: match[3] };
+  }
+  const legacyMatch = host.match(/^[^.]+--([^.]+)--([^.]+)\.sprites\.app$/);
+  if (legacyMatch) {
+    return { sprite: legacyMatch[1], cluster: 'default', org: legacyMatch[2] };
+  }
+  return null;
+}
+
 async function getSpriteIdentity(reqHost) {
   if (cachedIdentity) return cachedIdentity;
 
@@ -41,6 +60,7 @@ async function getSpriteIdentity(reqHost) {
   if (process.env.SPRITE_NAME && process.env.SPRITE_ORG) {
     cachedIdentity = {
       sprite: process.env.SPRITE_NAME,
+      cluster: process.env.SPRITE_CLUSTER || 'default',
       org: process.env.SPRITE_ORG,
     };
     return cachedIdentity;
@@ -53,9 +73,24 @@ async function getSpriteIdentity(reqHost) {
     if (trimmed.startsWith('{')) {
       const info = JSON.parse(trimmed);
       const sprite = info.sprite || info.name || info.sprite_name || info.hostname;
-      const org = info.org || info.organization || info.org_slug;
+      const cluster = info.cluster_id || info.cluster || 'default';
+      let org = info.org || info.organization || info.org_slug;
+
+      // `sprite-env info` exposes org_id (numeric) but not the org slug, so
+      // derive it from an existing service's public_url when available.
+      if (!org && info.services && typeof info.services === 'object') {
+        for (const svc of Object.values(info.services)) {
+          const parsed =
+            svc && typeof svc.public_url === 'string' ? parseSpritesAppHost(svc.public_url) : null;
+          if (parsed) {
+            org = parsed.org;
+            break;
+          }
+        }
+      }
+
       if (sprite && org) {
-        cachedIdentity = { sprite, org };
+        cachedIdentity = { sprite, cluster, org };
         return cachedIdentity;
       }
     }
@@ -64,13 +99,10 @@ async function getSpriteIdentity(reqHost) {
   }
 
   // 3. Parse from incoming request Host header:
-  //    localhost-proxy--<sprite>--<org>.sprites.app
+  //    localhost-proxy--<sprite>--<cluster>--<org>.sprites.app
   if (reqHost) {
-    const hostWithoutPort = reqHost.split(':')[0];
-    const match = hostWithoutPort.match(/^[^.]+--([^.]+)--([^.]+)\.sprites\.app$/);
-    if (match) {
-      return { sprite: match[1], org: match[2] };
-    }
+    const parsed = parseSpritesAppHost(reqHost);
+    if (parsed) return parsed;
   }
 
   return null;
@@ -78,7 +110,8 @@ async function getSpriteIdentity(reqHost) {
 
 function buildServiceUrl(port, identity) {
   if (!identity) return null;
-  return `https://${SERVICE_PREFIX}${port}--${identity.sprite}--${identity.org}.sprites.app`;
+  const cluster = identity.cluster || 'default';
+  return `https://${SERVICE_PREFIX}${port}--${identity.sprite}--${cluster}--${identity.org}.sprites.app`;
 }
 
 function isValidPort(raw) {
@@ -97,9 +130,19 @@ async function listManagedServices() {
     // Handle JSON output if returned
     if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
       const parsed = JSON.parse(trimmed);
-      const items = Array.isArray(parsed) ? parsed : parsed.services || [];
+      let items;
+      if (Array.isArray(parsed)) {
+        items = parsed;
+      } else if (Array.isArray(parsed.services)) {
+        items = parsed.services;
+      } else if (parsed.services && typeof parsed.services === 'object') {
+        // `sprite-env services list` returns { services: { "<name>": {...} } }
+        items = Object.keys(parsed.services);
+      } else {
+        items = [];
+      }
       return items
-        .map((svc) => (typeof svc === 'string' ? svc : svc.name))
+        .map((svc) => (typeof svc === 'string' ? svc : svc?.name ?? svc?.service))
         .filter(
           (name) =>
             typeof name === 'string' &&
@@ -142,8 +185,6 @@ async function ensureService(port, identity) {
           service,
           '--http-port',
           String(port),
-          '--url-auth',
-          'sprite',
           '--no-stream',
         ],
         { timeout: 10000 }

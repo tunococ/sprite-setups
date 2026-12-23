@@ -33,12 +33,12 @@
       const errorEl = document.getElementById('error');
       const spinnerEl = document.getElementById('spinner');
 
-      const match = window.location.pathname.match(/^\/localhost-proxy\/(\d+)(\/.*)?$/);
+      const match = window.location.pathname.match(/^\/[^/]+\/(\d+)(\/.*)?$/);
       if (!match) {
         spinnerEl.hidden = true;
         titleEl.textContent = 'Invalid proxy URL';
         errorEl.hidden = false;
-        errorEl.textContent = 'Expected /localhost-proxy/<port>/...';
+        errorEl.textContent = 'Expected /<service-name>/<port>/...';
         return;
       }
 
