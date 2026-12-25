@@ -3,6 +3,7 @@ set -euo pipefail
 
 PORT="${1:-28670}"
 SERVICE_NAME="${2:-code-server}"
+LOCALHOST_PROXY_SERVICE="${LOCALHOST_PROXY_SERVICE:-localhost-proxy}"
 CONFIG_DIR="${HOME}/.config/code-server"
 CONFIG_FILE="${CONFIG_DIR}/config.yaml"
 
@@ -31,10 +32,32 @@ auth: none
 cert: false
 EOF
 
+echo "==> Resolving VSCODE_PROXY_URI from '${LOCALHOST_PROXY_SERVICE}' service..."
+VSCODE_PROXY_URI="${VSCODE_PROXY_URI:-}"
+if [[ -n "$VSCODE_PROXY_URI" ]]; then
+  echo "  Using VSCODE_PROXY_URI from environment: ${VSCODE_PROXY_URI}"
+else
+  PROXY_PUBLIC_URL=""
+  if PROXY_JSON="$(sprite-env services get "$LOCALHOST_PROXY_SERVICE" 2>/dev/null)"; then
+    PROXY_PUBLIC_URL="$(printf '%s' "$PROXY_JSON" | jq -r --arg svc "$LOCALHOST_PROXY_SERVICE" \
+      '.service.public_url // .public_url // .services[$svc].public_url // empty')"
+  fi
+  if [[ -n "$PROXY_PUBLIC_URL" ]]; then
+    VSCODE_PROXY_URI="${PROXY_PUBLIC_URL%/}/${LOCALHOST_PROXY_SERVICE}/{{port}}"
+  else
+    echo "  WARNING: '${LOCALHOST_PROXY_SERVICE}' service not found; run services/localhost-proxy/setup.sh first." >&2
+    echo "           Localhost links will fall back to code-server's built-in /proxy/ path." >&2
+  fi
+fi
+
 echo "==> Registering '${SERVICE_NAME}' service with sprite-env..."
 sprite-env service remove "$SERVICE_NAME" >/dev/null 2>&1 || true
-REG_JSON="$(sprite-env services register "$SERVICE_NAME" --port "$PORT" --protocol http -- \
-  code-server --config "$CONFIG_FILE")"
+REGISTER_CMD=(sprite-env services register "$SERVICE_NAME" --port "$PORT" --protocol http)
+if [[ -n "$VSCODE_PROXY_URI" ]]; then
+  REGISTER_CMD+=(--env "VSCODE_PROXY_URI=${VSCODE_PROXY_URI}")
+fi
+REGISTER_CMD+=(-- code-server --config "$CONFIG_FILE")
+REG_JSON="$("${REGISTER_CMD[@]}")"
 
 # 1. Primary: read URLs directly from the register command's return value
 PUBLIC_URL="$(printf '%s' "$REG_JSON" | jq -r --arg svc "$SERVICE_NAME" '(.public_url // .services[$svc].public_url // .[$svc].public_url) // empty')"
@@ -66,3 +89,4 @@ echo "==> Success! '${SERVICE_NAME}' is registered on port ${PORT}."
 
 [[ -n "$INTERNAL_URL" ]] && echo "  Internal URL: ${INTERNAL_URL}" || echo "  ERROR: Cannot retrieve the internal URL for the service"
 [[ -n "$PUBLIC_URL" ]] && echo "  Public URL:   ${PUBLIC_URL}" || echo "  ERROR: Cannot retrieve the public URL for the service"
+echo "  Proxy URI:    ${VSCODE_PROXY_URI}"
