@@ -121,7 +121,7 @@ function isValidPort(raw) {
 
 async function listManagedServices() {
   try {
-    const { stdout } = await execFileAsync('sprite-env', ['services', 'list'], {
+    const { stdout } = await execFileAsync('sprite-env', ['service', 'list'], {
       timeout: 5000,
     });
     const trimmed = stdout.trim();
@@ -136,7 +136,7 @@ async function listManagedServices() {
       } else if (Array.isArray(parsed.services)) {
         items = parsed.services;
       } else if (parsed.services && typeof parsed.services === 'object') {
-        // `sprite-env services list` returns { services: { "<name>": {...} } }
+        // `sprite-env service list` returns { services: { "<name>": {...} } }
         items = Object.keys(parsed.services);
       } else {
         items = [];
@@ -179,22 +179,15 @@ async function ensureService(port, identity) {
     try {
       await execFileAsync(
         'sprite-env',
-        [
-          'services',
-          'create',
-          service,
-          '--http-port',
-          String(port),
-          '--no-stream',
-        ],
+        ['service', 'register', service, '--port', String(port), '--protocol', 'http'],
         { timeout: 10000 }
       );
       created = true;
-      console.log(`[${SERVICE_NAME}] created service ${service} -> port ${port}`);
+      console.log(`[${SERVICE_NAME}] registered service ${service} -> port ${port}`);
     } catch (err) {
-      // If a concurrent call already created it, treat as idempotent success
+      // If a concurrent call already registered it, treat as idempotent success
       const msg = (err.stderr || err.message || '').toLowerCase();
-      if (!msg.includes('already exists')) {
+      if (!msg.includes('already exists') && !msg.includes('already registered')) {
         throw err;
       }
     }
@@ -211,14 +204,18 @@ async function ensureService(port, identity) {
 async function deleteService(port) {
   const service = `${SERVICE_PREFIX}${port}`;
   try {
-    await execFileAsync('sprite-env', ['services', 'delete', service], {
+    await execFileAsync('sprite-env', ['service', 'unregister', service], {
       timeout: 10000,
     });
-    console.log(`[${SERVICE_NAME}] deleted service ${service}`);
+    console.log(`[${SERVICE_NAME}] unregistered service ${service}`);
     return { port, service, deleted: true };
   } catch (err) {
     const msg = (err.stderr || err.message || '').toLowerCase();
-    if (msg.includes('not found') || msg.includes('does not exist')) {
+    if (
+      msg.includes('not found') ||
+      msg.includes('does not exist') ||
+      msg.includes('not registered')
+    ) {
       return { port, service, deleted: false };
     }
     throw err;
@@ -275,7 +272,7 @@ async function runWatcherTick() {
         try {
           await ensureService(port, identity);
         } catch (err) {
-          console.error(`[watcher] create ${port} failed:`, err.message);
+          console.error(`[watcher] register ${port} failed:`, err.message);
         }
       }
     }
@@ -292,7 +289,7 @@ async function runWatcherTick() {
         try {
           await deleteService(port);
         } catch (err) {
-          console.error(`[watcher] delete ${port} failed:`, err.message);
+          console.error(`[watcher] unregister ${port} failed:`, err.message);
         }
       } else {
         missCounts.set(port, next);
