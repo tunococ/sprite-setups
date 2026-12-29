@@ -15,8 +15,8 @@ const WAITING_HTML_PATH = path.join(__dirname, 'waiting.html');
 const HOST = process.env.BIND_HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 28672);
 const WATCHER_ENABLED = process.env.PORT_WATCHER !== 'false';
-const WATCH_INTERVAL_MS = Number(process.env.WATCH_INTERVAL_MS || 2500);
-const MISS_THRESHOLD = Number(process.env.MISS_THRESHOLD || 3);
+const WATCH_INTERVAL_MS = Number(process.env.WATCH_INTERVAL_MS || 1000);
+const MISS_THRESHOLD = Number(process.env.MISS_THRESHOLD || 1800);
 const MIN_PORT = Number(process.env.MIN_PORT || 1);
 const MAX_PORT = Number(process.env.MAX_PORT || 32767);
 const SERVICE_NAME = process.env.SERVICE_NAME || 'localhost-proxy';
@@ -30,6 +30,9 @@ const EXCLUDED_PORTS = new Set(
     .map((p) => Number(p.trim()))
     .filter((p) => Number.isInteger(p) && p > 0)
 );
+
+const isPortTracked = (port) =>
+  (port >= MIN_PORT) && (port <= MAX_PORT) && !EXCLUDED_PORTS.has(port);
 
 // --- Helpers ---
 let cachedIdentity = null;
@@ -246,7 +249,7 @@ async function getListeningPorts() {
     if (lastColon === -1) continue;
 
     const port = Number(localAddr.slice(lastColon + 1));
-    if (Number.isInteger(port) && port >= MIN_PORT && port <= MAX_PORT && !EXCLUDED_PORTS.has(port)) {
+    if (Number.isInteger(port)) {
       ports.add(port);
     }
   }
@@ -267,6 +270,9 @@ async function runWatcherTick() {
 
     // Auto-register newly listening ports
     for (const port of listening) {
+      if (!isPortTracked(port)) {
+        continue;
+      }
       missCounts.delete(port);
       if (!activeSet.has(port)) {
         try {
@@ -279,12 +285,8 @@ async function runWatcherTick() {
 
     // Track missing ports and remove after MISS_THRESHOLD consecutive misses
     for (const { port } of active) {
-      if (listening.has(port)) {
-        missCounts.delete(port);
-        continue;
-      }
-      const next = (missCounts.get(port) || 0) + 1;
-      if (next >= MISS_THRESHOLD) {
+      const next = (missCounts.get(port) ?? 0) + 1;
+      if (!isPortTracked(port) || next > MISS_THRESHOLD) {
         missCounts.delete(port);
         try {
           await deleteService(port);

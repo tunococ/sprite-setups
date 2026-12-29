@@ -3,7 +3,7 @@ set -euo pipefail
 
 PORT="${1:-28672}"
 SERVICE_NAME="${2:-localhost-proxy}"
-EXCLUDED_PORTS="${3:-}"
+EXCLUDED_PORTS="${3:-53,7681}"
 APP_DIR="${HOME}/.config/localhost-proxy"
 RAW_BASE_URL="https://raw.githubusercontent.com/tunococ/sprite-setups/refs/heads/main/services/localhost-proxy"
 
